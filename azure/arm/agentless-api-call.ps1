@@ -1,3 +1,35 @@
+function Get-DatadogWifBearerToken {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [string]$DatadogSite,
+        [Parameter(Mandatory)]
+        [string]$Audience,
+        [string]$ClientId = ""
+    )
+    $encodedAud = [System.Uri]::EscapeDataString($Audience)
+    $imdsUri = "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=${encodedAud}"
+    if ($ClientId) {
+        $encodedCid = [System.Uri]::EscapeDataString($ClientId)
+        $imdsUri = "${imdsUri}&client_id=${encodedCid}"
+    }
+    $imdsResp = Invoke-RestMethod -Method GET -Uri $imdsUri -Headers @{ "Metadata" = "true" }
+    $jwt = $imdsResp.access_token
+    if (-not $jwt) {
+        throw "Failed to obtain Azure Managed Identity JWT from IMDS"
+    }
+    $exchangeResp = Invoke-RestMethod -Method POST -Uri "https://api.${DatadogSite}/api/v2/delegated-token" -Headers @{
+        "Authorization"  = "Delegated oidc-${jwt}"
+        "Accept"         = "application/vnd.api+json"
+        "Dd-Call-Source" = "arm-agentless-wif"
+    } -MaximumRedirection 0
+    $token = $exchangeResp.data.attributes.access_token
+    if (-not $token) {
+        throw "Datadog WIF delegated-token exchange returned no access_token"
+    }
+    return $token
+}
+
 function Set-AzureAgentlessOptions {
     [CmdletBinding()]
     param (
@@ -5,20 +37,31 @@ function Set-AzureAgentlessOptions {
         [Guid[]]$Subscriptions,
         [Parameter(Mandatory)]
         [string]$DatadogSite,
-        [Parameter(Mandatory, HelpMessage = "Datadog API Key")]
-        [ValidatePattern("^[0-9a-f]{32}$")]
-        [string]$APIKey,
-        [Parameter(Mandatory, HelpMessage = "Datadog Application Key")]
-        [ValidatePattern("^([0-9a-f]{40}|ddapp_[a-zA-Z0-9]{34})$")]
-        [string]$ApplicationKey
+        [string]$AuthMode = "api_keys",
+        [string]$APIKey = "",
+        [string]$ApplicationKey = "",
+        [string]$WifAudience = "",
+        [string]$ClientId = ""
     )
     begin {
         $url = "https://api.${DatadogSite}/api/v2/agentless_scanning/accounts/azure"
-        $headers = @{
-            "Content-Type"       = "application/vnd.api+json"
-            "DD-API-KEY"         = $APIKey
-            "DD-APPLICATION-KEY" = $ApplicationKey
-            "Dd-Call-Source"     = "arm-agentless"
+        if ($AuthMode -eq "wif") {
+            $bearer = Get-DatadogWifBearerToken -DatadogSite $DatadogSite -Audience $WifAudience -ClientId $ClientId
+            $headers = @{
+                "Content-Type"   = "application/vnd.api+json"
+                "Authorization"  = "Bearer ${bearer}"
+                "Dd-Call-Source" = "arm-agentless-wif"
+            }
+        }
+        else {
+            if ($APIKey -notmatch "^[0-9a-f]{32}$") { throw "Invalid Datadog API key format" }
+            if ($ApplicationKey -notmatch "^([0-9a-f]{40}|ddapp_[a-zA-Z0-9]{34})$") { throw "Invalid Datadog Application key format" }
+            $headers = @{
+                "Content-Type"       = "application/vnd.api+json"
+                "DD-API-KEY"         = $APIKey
+                "DD-APPLICATION-KEY" = $ApplicationKey
+                "Dd-Call-Source"     = "arm-agentless"
+            }
         }
     }
     process {
@@ -63,9 +106,17 @@ function Convert-ScopeToSubscriptionId {
     }
 }
 
+$authMode = if ($env:DD_AUTH_MODE) { $env:DD_AUTH_MODE } else { "api_keys" }
+
 ${env:SCAN_SCOPES} |
 ConvertFrom-Json |
 Convert-ScopeToSubscriptionId |
 Sort-Object |
 Get-Unique |
-Set-AzureAgentlessOptions -APIKey ${env:DD_API_KEY} -ApplicationKey ${env:DD_APP_KEY} -DatadogSite ${env:DD_SITE}
+Set-AzureAgentlessOptions `
+    -AuthMode $authMode `
+    -APIKey "${env:DD_API_KEY}" `
+    -ApplicationKey "${env:DD_APP_KEY}" `
+    -WifAudience "${env:DD_WIF_AUDIENCE}" `
+    -ClientId "${env:AZURE_CLIENT_ID}" `
+    -DatadogSite ${env:DD_SITE}

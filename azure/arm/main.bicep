@@ -1,16 +1,30 @@
+@description('Authentication mode for Datadog API calls and scanner intake. Use "wif" for Custom OIDC via Azure Managed Identity (no static API/App keys required).')
+@allowed([
+  'api_keys'
+  'wif'
+])
+param authenticationMode string = 'api_keys'
+
 @description('''
 A Remote Configuration-enabled API key for the Datadog account
 (see https://app.datadoghq.com/organization-settings/api-keys).
+Required when authenticationMode is "api_keys"; leave empty in "wif" mode.
 ''')
 @secure()
-param datadogAPIKey string
+param datadogAPIKey string = ''
 
 @secure()
 @description('''
-[Optional] A Datadog application key. If provided, it will be used to
+[Optional] A Datadog application key. If provided in "api_keys" mode, it will be used to
 automatically enable Agentless Scanning on the selected subscriptions.
 ''')
 param datadogAppKey string = ''
+
+@description('Datadog organization UUID (used when authenticationMode is "wif").')
+param datadogOrgUUID string = ''
+
+@description('Entra application ID / audience configured with a dd_org_uuid claims-mapping policy for Datadog Custom OIDC (required when authenticationMode is "wif").')
+param wifAzureAppAudience string = ''
 
 @description('The Datadog site to use for the Datadog Agentless Scanner')
 @allowed([
@@ -422,16 +436,28 @@ resource publicIpAddress 'Microsoft.Network/publicIPAddresses@2024-03-01' = {
 // Call the Datadog API to enable Agentless Scanning on the selected subscription
 @description('[Internal: do not change] Tag to force an update to the Datadog Agentless Scanning options.')
 param _forceUpdateTag string = utcNow()
-resource ddApiCall 'Microsoft.Resources/deploymentScripts@2023-08-01' = if (datadogAppKey != '') {
+resource ddApiCall 'Microsoft.Resources/deploymentScripts@2023-08-01' = if (datadogAppKey != '' || (authenticationMode == 'wif' && wifAzureAppAudience != '')) {
   name: '${name}-ApiCall'
   location: resourceGroup().location
   tags: tags
   kind: 'AzurePowerShell'
+  identity: authenticationMode == 'wif'
+    ? {
+        type: 'UserAssigned'
+        userAssignedIdentities: {
+          '${managedIdentity.id}': {}
+        }
+      }
+    : null
   properties: {
     azPowerShellVersion: '12.3'
     environmentVariables: [
+      { name: 'DD_AUTH_MODE', value: authenticationMode }
       { name: 'DD_API_KEY', secureValue: datadogAPIKey }
       { name: 'DD_APP_KEY', secureValue: datadogAppKey }
+      { name: 'DD_ORG_UUID', value: datadogOrgUUID }
+      { name: 'DD_WIF_AUDIENCE', value: wifAzureAppAudience }
+      { name: 'AZURE_CLIENT_ID', value: managedIdentity.properties.clientId }
       { name: 'DD_SITE', value: datadogSite }
       { name: 'SCAN_SCOPES', value: string(scanScopes) }
       { name: 'NO_COLOR', value: 'true' }
@@ -445,7 +471,9 @@ resource ddApiCall 'Microsoft.Resources/deploymentScripts@2023-08-01' = if (data
 }
 
 var customData = replaceMultiple(loadTextContent('./install.sh'), {
+  '\${auth_mode}': authenticationMode
   '\${api_key}': datadogAPIKey
+  '\${wif_azure_audience}': wifAzureAppAudience
   '\${site}': datadogSite
   '\${scanner_version}': scannerVersion
   '\${scanner_channel}': scannerChannel

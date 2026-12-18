@@ -30,12 +30,21 @@ apt-get autoremove -y
 # Perform unattended upgrades
 unattended-upgrade -v
 
-re='@Microsoft.KeyVault\(SecretUri=(https://.*)\)'
-if [[ "${api_key}" =~ $re ]]; then
-  echo "Datadog API key is a Key Vault reference"
-  DD_API_KEY="ENC[${api_key}]"
+DD_AUTH_MODE="${auth_mode}"
+DD_WIF_AZURE_AUDIENCE="${wif_azure_audience}"
+AZURE_CLIENT_ID="${azure_client_id}"
+
+if [[ "$DD_AUTH_MODE" == "wif" ]]; then
+  DD_AGENT_API_KEY="ENC[wif_intake_key]"
 else
-  DD_API_KEY="${api_key}"
+  re='@Microsoft.KeyVault\(SecretUri=(https://.*)\)'
+  if [[ "${api_key}" =~ $re ]]; then
+    echo "Datadog API key is a Key Vault reference"
+    DD_AGENT_API_KEY="ENC[${api_key}]"
+  else
+    DD_AGENT_API_KEY="${api_key}"
+  fi
+  DD_SCANNER_API_KEY="$DD_AGENT_API_KEY"
 fi
 
 # Append the last 6 bytes of the VM UUID to prevent hostname collisions
@@ -111,7 +120,7 @@ chown -R dd-agent: /etc/datadog-agent/conf.d/agentless-scanner.d
 
 # Custom configuration for agent
 cat <<EOF > /etc/datadog-agent/datadog.yaml
-api_key: $DD_API_KEY
+api_key: $DD_AGENT_API_KEY
 site: $DD_SITE
 hostname: $DD_HOSTNAME
 logs_enabled: true
@@ -120,16 +129,80 @@ tags: ["Datadog:true","DatadogAgentlessScanner:true"]
 secret_backend_command: /usr/local/bin/dd-secret-backend
 EOF
 
-cat <<EOF > /usr/local/bin/dd-secret-backend
+if [[ "$DD_AUTH_MODE" == "wif" ]]; then
+  cat <<'WIFEOF' > /usr/local/bin/dd-secret-backend.py
+#!/usr/bin/env python3
+import json, os, sys, urllib.parse, urllib.request
+
+class _NoRedir(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+def fetch_wif_intake_key(site, audience, client_id):
+    qs = urllib.parse.urlencode({"api-version": "2018-02-01", "resource": audience, "client_id": client_id})
+    mreq = urllib.request.Request(
+        f"http://169.254.169.254/metadata/identity/oauth2/token?{qs}",
+        headers={"Metadata": "true"},
+    )
+    with urllib.request.build_opener(_NoRedir()).open(mreq, timeout=10) as r:
+        jwt = (json.loads(r.read() or b"{}").get("access_token") or "").strip()
+    if not jwt:
+        raise RuntimeError("empty JWT from Azure IMDS")
+    ereq = urllib.request.Request(
+        f"https://api.{site}/api/v2/intake-key",
+        data=b"",
+        method="POST",
+        headers={
+            "Authorization": f"Delegated oidc-{jwt}",
+            "Accept": "application/vnd.api+json",
+            "Dd-Call-Source": "azure-agentless-wif",
+        },
+    )
+    with urllib.request.build_opener(_NoRedir()).open(ereq, timeout=15) as r:
+        key = (json.loads(r.read() or b"{}").get("data", {}).get("attributes", {}).get("api_key") or "").strip()
+    if not key:
+        raise RuntimeError("empty api_key from Datadog WIF intake exchange")
+    return key
+
+site = os.environ["DD_SITE"]
+aud = os.environ["DD_WIF_AUDIENCE"]
+cid = os.environ["AZURE_CLIENT_ID"]
+if "--raw" in sys.argv:
+    sys.stdout.write(fetch_wif_intake_key(site, aud, cid))
+    sys.exit(0)
+req = json.loads(sys.stdin.read() or "{}")
+out, cached = {}, None
+for h in req.get("secrets", []):
+    try:
+        if h == "wif_intake_key":
+            if cached is None:
+                cached = fetch_wif_intake_key(site, aud, cid)
+            out[h] = {"value": cached}
+        else:
+            out[h] = {"error": f"unknown handle: {h}"}
+    except Exception as exc:
+        out[h] = {"error": str(exc)}
+sys.stdout.write(json.dumps(out))
+WIFEOF
+  cat <<EOF > /usr/local/bin/dd-secret-backend
+#!/bin/bash
+exec env DD_SITE="$DD_SITE" DD_WIF_AUDIENCE="$DD_WIF_AZURE_AUDIENCE" AZURE_CLIENT_ID="$AZURE_CLIENT_ID" /usr/local/bin/dd-secret-backend.py "\$@"
+EOF
+  chown dd-agent: /usr/local/bin/dd-secret-backend /usr/local/bin/dd-secret-backend.py
+  chmod 700 /usr/local/bin/dd-secret-backend /usr/local/bin/dd-secret-backend.py
+  DD_SCANNER_API_KEY="$(/usr/local/bin/dd-secret-backend --raw)"
+else
+  cat <<EOF > /usr/local/bin/dd-secret-backend
 #!/bin/bash
 datadog-agentless-scanner secrets || exit 1
 EOF
-chown dd-agent: /usr/local/bin/dd-secret-backend
-chmod 700 /usr/local/bin/dd-secret-backend
+  chown dd-agent: /usr/local/bin/dd-secret-backend
+  chmod 700 /usr/local/bin/dd-secret-backend
+fi
 
 cat <<EOF > /etc/datadog-agent/agentless-scanner.yaml
 hostname: $DD_HOSTNAME
-api_key: $DD_API_KEY
+api_key: $DD_SCANNER_API_KEY
 site: $DD_SITE
 azure_client_id: ${azure_client_id}
 installation_mode: terraform
