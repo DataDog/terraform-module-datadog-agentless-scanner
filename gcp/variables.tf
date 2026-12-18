@@ -104,11 +104,22 @@ variable "zones" {
 }
 
 variable "api_key_secret_id" {
-  description = "Identifier of the Secret Manager secret containing the Datadog API key in the format projects/[project_id]/secrets/[secret_name]."
+  description = "Identifier of the Secret Manager secret containing the Datadog API key in the format projects/[project_id]/secrets/[secret_name]. Optional when datadog_org_uuid is set (WIF-I Custom OIDC mode)."
   type        = string
+  default     = ""
   validation {
-    condition     = can(regex("^projects/[a-zA-Z0-9-]+/secrets/[a-zA-Z0-9-]+$", var.api_key_secret_id))
+    condition     = var.api_key_secret_id == "" || can(regex("^projects/[a-zA-Z0-9-]+/secrets/[a-zA-Z0-9-]+$", var.api_key_secret_id))
     error_message = "The ID must be in the format 'projects/[project_id]/secrets/[secret_name]'."
+  }
+}
+
+variable "datadog_org_uuid" {
+  description = "Datadog organization UUID for Workload Identity Federation (Custom OIDC via GCE metadata aud=datadog/<org_uuid>). When set, scanner instances exchange their service account OIDC token at POST /api/v2/intake-key instead of requiring a static Secret Manager API key."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.datadog_org_uuid == "" || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.datadog_org_uuid))
+    error_message = "datadog_org_uuid must be a canonical UUID."
   }
 }
 

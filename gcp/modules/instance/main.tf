@@ -71,6 +71,7 @@ resource "google_compute_region_instance_template" "agentless_scanner_template" 
     enable-oslogin = "FALSE"
     startup-script = templatefile("${path.module}/startup-script.sh.tftpl", {
       api_key_secret_id     = var.api_key_secret_id
+      datadog_org_uuid      = var.datadog_org_uuid
       site                  = var.site
       scanner_version       = var.scanner_version
       scanner_repository    = var.scanner_repository

@@ -4,8 +4,14 @@ set -u
 set -e
 set -o pipefail
 
-DD_API_KEY="ENC[//secretmanager.googleapis.com/${api_key_secret_id}]"
 DD_SITE="${site}"
+DD_ORG_UUID="${datadog_org_uuid}"
+%{if datadog_org_uuid != ""}
+DD_AGENT_API_KEY="ENC[wif_intake_key]"
+%{else}
+DD_AGENT_API_KEY="ENC[//secretmanager.googleapis.com/${api_key_secret_id}]"
+DD_SCANNER_API_KEY="$DD_AGENT_API_KEY"
+%{endif}
 DD_AGENTLESS_VERSION="${scanner_version}"
 DD_AGENTLESS_REPOSITORY="${scanner_repository}"
 DD_AGENTLESS_CHANNEL="${scanner_channel}"
@@ -78,7 +84,7 @@ chown -R dd-agent: /etc/datadog-agent/conf.d/agentless-scanner.d
 
 # Custom configuration for agent
 cat <<EOF > /etc/datadog-agent/datadog.yaml
-api_key: $DD_API_KEY
+api_key: $DD_AGENT_API_KEY
 site: $DD_SITE
 hostname: $DD_HOSTNAME
 logs_enabled: true
@@ -88,16 +94,81 @@ ${yamlencode(agent_configuration)}
 %{endif}
 EOF
 
+%{if datadog_org_uuid != ""}
+cat <<'WIFEOF' > /usr/local/bin/dd-secret-backend
+#!/usr/bin/env python3
+import json, os, sys, urllib.parse, urllib.request
+
+class _NoRedir(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+def fetch_wif_intake_key(site, org_uuid):
+    aud = urllib.parse.quote(f"datadog/{org_uuid}", safe="")
+    mreq = urllib.request.Request(
+        f"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience={aud}&format=full",
+        headers={"Metadata-Flavor": "Google"},
+    )
+    with urllib.request.build_opener(_NoRedir()).open(mreq, timeout=10) as r:
+        jwt = r.read().decode("utf-8").strip()
+    ereq = urllib.request.Request(
+        f"https://api.{site}/api/v2/intake-key",
+        data=b"",
+        method="POST",
+        headers={
+            "Authorization": f"Delegated oidc-{jwt}",
+            "Accept": "application/vnd.api+json",
+            "Dd-Call-Source": "gcp-agentless-wif",
+        },
+    )
+    with urllib.request.build_opener(_NoRedir()).open(ereq, timeout=15) as r:
+        key = (json.loads(r.read() or b"{}").get("data", {}).get("attributes", {}).get("api_key") or "").strip()
+    if not key:
+        raise RuntimeError("empty api_key from Datadog WIF intake exchange")
+    return key
+
+site = os.environ["DD_SITE"]
+org_uuid = os.environ["DD_ORG_UUID"]
+if "--raw" in sys.argv:
+    sys.stdout.write(fetch_wif_intake_key(site, org_uuid))
+    sys.exit(0)
+req = json.loads(sys.stdin.read() or "{}")
+out = {}
+cached = None
+for h in req.get("secrets", []):
+    try:
+        if h == "wif_intake_key":
+            if cached is None:
+                cached = fetch_wif_intake_key(site, org_uuid)
+            out[h] = {"value": cached}
+        else:
+            out[h] = {"error": f"unknown handle: {h}"}
+    except Exception as exc:
+        out[h] = {"error": str(exc)}
+sys.stdout.write(json.dumps(out))
+WIFEOF
+chmod 700 /usr/local/bin/dd-secret-backend
+# Inject site/org env via tiny wrapper so dd-agent invokes it cleanly
+mv /usr/local/bin/dd-secret-backend /usr/local/bin/dd-secret-backend.py
+cat <<EOF > /usr/local/bin/dd-secret-backend
+#!/bin/bash
+exec env DD_SITE="$DD_SITE" DD_ORG_UUID="$DD_ORG_UUID" /usr/local/bin/dd-secret-backend.py "\$@"
+EOF
+chown dd-agent: /usr/local/bin/dd-secret-backend /usr/local/bin/dd-secret-backend.py
+chmod 700 /usr/local/bin/dd-secret-backend /usr/local/bin/dd-secret-backend.py
+DD_SCANNER_API_KEY="$(/usr/local/bin/dd-secret-backend --raw)"
+%{else}
 cat <<EOF > /usr/local/bin/dd-secret-backend
 #!/bin/bash
 datadog-agentless-scanner secrets || exit 1
 EOF
 chown dd-agent: /usr/local/bin/dd-secret-backend
 chmod 700 /usr/local/bin/dd-secret-backend
+%{endif}
 
 cat <<EOF > /etc/datadog-agent/agentless-scanner.yaml
 hostname: $DD_HOSTNAME
-api_key: $DD_API_KEY
+api_key: $DD_SCANNER_API_KEY
 site: $DD_SITE
 installation_mode: terraform
 installation_version: 0.12.1
