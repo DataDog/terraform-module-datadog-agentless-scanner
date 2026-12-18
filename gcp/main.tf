@@ -21,6 +21,8 @@ locals {
   zones         = length(var.zones) > 0 ? var.zones : slice(data.google_compute_zones.available.names, 0, min(3, length(data.google_compute_zones.available.names)))
   # Validation to ensure both SSH variables are provided or neither
   ssh_validation = (var.ssh_public_key != null && var.ssh_username != null) || (var.ssh_public_key == null && var.ssh_username == null)
+  # Validation to ensure either Secret Manager API key or WIF-I org UUID is provided
+  auth_validation = (var.api_key_secret_id != "") != (var.datadog_org_uuid != "")
 }
 
 # VPC Module - Creates network infrastructure for scanner instances
@@ -44,6 +46,7 @@ module "instance" {
   service_account_email = var.scanner_service_account_email
 
   api_key_secret_id     = var.api_key_secret_id
+  datadog_org_uuid      = var.datadog_org_uuid
   site                  = var.site
   ssh_public_key        = var.ssh_public_key
   ssh_username          = var.ssh_username
@@ -66,5 +69,13 @@ resource "null_resource" "ssh_validation" {
 
   triggers = {
     error = "Both 'ssh_public_key' and 'ssh_username' must be provided together, or neither should be provided."
+  }
+}
+
+resource "null_resource" "auth_validation" {
+  count = local.auth_validation ? 0 : 1
+
+  triggers = {
+    error = "Set exactly one of 'api_key_secret_id' (Secret Manager) or 'datadog_org_uuid' (Custom OIDC WIF-I)."
   }
 }
