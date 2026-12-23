@@ -2,8 +2,9 @@ data "aws_availability_zones" "available" {}
 
 locals {
   dd_tags = {
-    Datadog                 = "true"
-    DatadogAgentlessScanner = "true"
+    Datadog                     = "true"
+    DatadogAgentlessScanner     = "true"
+    datadog_integration_managed = "true"
   }
 
   # Limit to a maximum of 3 AZs on that region

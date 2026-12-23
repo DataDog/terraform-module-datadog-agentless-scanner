@@ -1,7 +1,8 @@
 locals {
   dd_tags = {
-    Datadog                 = "true"
-    DatadogAgentlessScanner = "true"
+    Datadog                     = "true"
+    DatadogAgentlessScanner     = "true"
+    datadog_integration_managed = "true"
   }
   name_suffix = var.unique_suffix != "" ? "-${var.unique_suffix}" : ""
 }
