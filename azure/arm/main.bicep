@@ -70,7 +70,7 @@ param resourceTags object = {}
 var tags = union(resourceTags, {
   Datadog: 'true'
   DatadogAgentlessScanner: 'true'
-  datadog_integration_managed: 'true'
+  datadog_cloud_integration: 'azure'
 })
 var name = 'DatadogAgentlessScanner'
 

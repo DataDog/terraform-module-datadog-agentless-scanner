@@ -1,8 +1,8 @@
 locals {
   dd_tags = {
-    Datadog                     = "true"
-    DatadogAgentlessScanner     = "true"
-    datadog_integration_managed = "true"
+    Datadog                   = "true"
+    DatadogAgentlessScanner   = "true"
+    datadog_cloud_integration = "azure"
   }
   name_suffix = var.unique_suffix != "" ? "-${var.unique_suffix}" : ""
 }

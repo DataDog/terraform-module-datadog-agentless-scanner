@@ -83,9 +83,9 @@ resource "google_compute_region_instance_template" "agentless_scanner_template" 
   tags = ["datadog-agentless-scanner"]
 
   labels = {
-    datadog                     = "true"
-    datadogagentlessscanner     = "true"
-    datadog_integration_managed = "true"
+    datadog                   = "true"
+    datadogagentlessscanner   = "true"
+    datadog_cloud_integration = "gcp"
   }
 
   lifecycle {
