@@ -1,7 +1,8 @@
 locals {
   dd_tags = {
-    Datadog                 = "true"
-    DatadogAgentlessScanner = "true"
+    Datadog                   = "true"
+    DatadogAgentlessScanner   = "true"
+    datadog_cloud_integration = "aws"
   }
 }
 

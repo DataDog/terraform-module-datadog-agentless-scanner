@@ -25,7 +25,7 @@ locals {
 resource "aws_secretsmanager_secret" "api_key" {
   count       = var.api_key_secret_arn != null ? 0 : 1
   name_prefix = "datadog-agentless-scanner-api-key"
-  tags        = merge(var.tags, local.dd_tags)
+  tags        = merge(var.tags, local.dd_tags, { datadog_cloud_integration = "aws" })
 }
 
 resource "aws_secretsmanager_secret_version" "api_key_version" {
