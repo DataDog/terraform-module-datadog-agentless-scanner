@@ -115,6 +115,6 @@ resource "aws_autoscaling_group" "asg" {
   }
 
   lifecycle {
-    replace_triggered_by = [aws_security_group.default_scanner_security_group]
+    replace_triggered_by = [aws_security_group.default_scanner_security_group.id]
   }
 }
